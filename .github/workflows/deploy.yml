@@ -1,0 +1,57 @@
+name: Deploy CAMCP dev CDK
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write          # required for GitHub OIDC -> AWS
+  contents: read
+concurrency:
+  group: camcp-dev-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    environment: dev        # protect with required reviewers + allowed branches
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --global aws-cdk@2
+      - run: python -m pip install -r requirements.txt
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}     # from CAMCP-DeploymentIdentity-Dev output
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: camcp-dev-cdk
+      - name: Validate AWS role identity
+        run: aws sts get-caller-identity
+
+      - name: Synthesize
+        env:
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          GITHUB_OIDC_SUBJECT: ${{ vars.GITHUB_OIDC_SUBJECT }}
+        run: >
+          cdk synth
+          -c account="$AWS_ACCOUNT_ID"
+          -c region="${{ vars.AWS_REGION }}"
+          -c github_subject="$GITHUB_OIDC_SUBJECT"
+
+      # Deploys the workload foundation stacks. The identity stack
+      # (CAMCP-DeploymentIdentity-Dev) is created once by an administrator and is
+      # intentionally NOT redeployed from CI.
+      - name: Deploy foundation stacks
+        env:
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          GITHUB_OIDC_SUBJECT: ${{ vars.GITHUB_OIDC_SUBJECT }}
+        run: >
+          cdk deploy
+          CAMCP-Security-Dev CAMCP-Data-Dev CAMCP-Observability-Dev CAMCP-Execution-Dev
+          -c account="$AWS_ACCOUNT_ID"
+          -c region="${{ vars.AWS_REGION }}"
+          -c github_subject="$GITHUB_OIDC_SUBJECT"
+          --require-approval never
